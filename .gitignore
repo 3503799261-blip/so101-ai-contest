@@ -1,0 +1,9 @@
+/.venv/
+/.env
+/.env.*
+!/.env.example
+/hardware.local.json
+/data/
+__pycache__/
+*.py[cod]
+*.log
