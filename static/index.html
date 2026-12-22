@@ -1,8 +1,108 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SO-101 AI 控制台</title>
-<h1>SO-101 AI 控制台</h1>
-<p>本地服务已启动。</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SO-101 AI 控制台</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" type="module"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <div><h1>SO-101 AI 控制台</h1><p id="connection">正在连接本机服务</p></div>
+    </div>
+    <button class="stop" id="stop" type="button">紧急卸力 <kbd>Esc</kbd></button>
+  </header>
+  <main>
+    <div class="overview">
+      <section class="card workspace" aria-labelledby="workspace-label">
+        <div class="section-head">
+          <div><h2 id="workspace-label">机械臂姿态</h2><p>关节示意</p></div>
+          <div class="legend"><span><i></i>实时</span><span><i></i>目标预览</span></div>
+        </div>
+        <canvas id="arm-view" role="img" aria-label="从臂实时姿态与目标预览"></canvas>
+        <div class="workspace-foot"><span id="device">设备待连接</span><span id="motion">读取状态中</span></div>
+      </section>
+      <div class="side">
+        <section class="card" aria-labelledby="command-title">
+          <div class="section-head"><h2 id="command-title">文字生成动作</h2><span class="chip" id="source">本地规则</span></div>
+          <form id="command-form">
+            <label for="instruction">目标姿态</label>
+            <textarea id="instruction" required maxlength="240" rows="2" placeholder="例如：夹爪张开一点"></textarea>
+            <div class="examples">
+              <button type="button" data-text="夹爪张开一点">夹爪张开一点</button>
+              <button type="button" data-text="肘部编码器减少 3 度">肘部减少 3°</button>
+              <button type="button" id="demo-pose" data-text="移动到前探">移动到前探</button>
+            </div>
+            <button id="generate" class="primary" type="submit">生成动作按钮</button>
+          </form>
+          <section id="review" class="review" hidden aria-labelledby="review-title">
+            <h3 id="review-title"></h3>
+            <ul id="changes"></ul>
+            <button class="primary" id="execute" type="button" disabled>执行动作</button>
+          </section>
+          <p class="message" id="notice" role="status">输入文字，先检查预览里的关节变化。</p>
+        </section>
+        <section class="card" aria-labelledby="control-title">
+          <div class="section-head"><h2 id="control-title">设备控制</h2><span class="chip" id="control-state">未使能</span></div>
+          <div id="hardware-controls" class="button-row" hidden>
+            <button id="connect" type="button">只读连接</button>
+            <button id="disconnect" type="button">断开串口</button>
+          </div>
+          <label class="check"><input id="confirm" type="checkbox">已确认机械臂支撑和活动空间</label>
+          <div class="button-row">
+            <button id="arm" class="primary" type="button" disabled>启用动作</button>
+            <button id="reset" type="button" disabled>急停复位</button>
+          </div>
+          <details>
+            <summary>DeepSeek 设置</summary>
+            <p>使用 DeepSeek 时，文字、关节角度和预设名称会发送给服务。密钥保存在本次进程中。</p>
+            <form id="key-form" class="field-row">
+              <label class="sr-only" for="key">DeepSeek API 密钥</label>
+              <input id="key" type="password" placeholder="DeepSeek API 密钥" maxlength="256" required>
+              <button type="submit">设置</button>
+            </form>
+          </details>
+        </section>
+      </div>
+    </div>
+
+    <section class="card telemetry" aria-labelledby="telemetry-title">
+      <div class="section-head"><h2 id="telemetry-title">六轴读数</h2><span class="chip">编码器角度</span></div>
+      <div id="axes" class="axes"></div>
+      <div class="tools">
+        <form id="manual-form">
+          <label for="joint">单轴微调</label>
+          <div class="field-row">
+            <select id="joint"></select>
+            <input id="degrees" type="number" min="-30" max="30" step="0.5" aria-label="增减度数" value="2" required>
+            <button id="manual" type="submit">预览</button>
+          </div>
+        </form>
+        <form id="pose-form">
+          <label for="pose">保存当前姿态</label>
+          <div class="field-row"><input id="pose" placeholder="例如：伸直" maxlength="32" required><button id="teach" type="submit">保存预设</button></div>
+        </form>
+      </div>
+      <div id="presets" class="examples"></div>
+    </section>
+
+    <details class="card cameras">
+      <summary>工作区摄像头</summary>
+      <div class="camera-grid">
+        <section aria-label="顶视画面">
+          <h3>顶视</h3><video id="video-top" muted playsinline></video>
+          <div class="field-row"><select id="select-top" aria-label="顶视设备"></select><button id="camera-top" type="button">打开</button></div>
+        </section>
+        <section aria-label="腕部画面">
+          <h3>腕部</h3><video id="video-wrist" muted playsinline></video>
+          <div class="field-row"><select id="select-wrist" aria-label="腕部设备"></select><button id="camera-wrist" type="button">打开</button></div>
+        </section>
+      </div>
+      <p class="message" id="camera-notice" role="status">画面只在本机页面预览。</p>
+    </details>
+  </main>
+</body>
 </html>
