@@ -1,41 +1,248 @@
-"""SO-101 contest console entry point."""
+"""Local SO-101 text-to-motion console."""
 
 import argparse
+from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
 from pathlib import Path
+import re
+import secrets
+from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+import webbrowser
+
+from feetech import FeetechArm, HardwareProfile
+from intent import MAX_TEXT, cloud_intent, local_intent, resolve
+from motion import Controller, MotionError, UPDATE_SECONDS, checked_position
+from poses import Poses
+from simulator import SIM_LIMITS, SIM_POSES, Simulator
 
 
-STATIC = Path(__file__).resolve().parent / "static"
+ROOT = Path(__file__).resolve().parent
+ASSETS = {"/": ("index.html", "text/html"), "/console.js": ("console.js", "text/javascript"),
+          "/console.css": ("console.css", "text/css")}
+CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; "
+       "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+
+class Console:
+    def __init__(self, profile=None, storage=None):
+        self.controller = Controller()
+        self.profile = profile
+        self.poses = Poses(storage or ROOT / "data" / "poses.json")
+        self.key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        self.token = secrets.token_urlsafe(32)
+        self.planning = Lock()
+        self.done = Event()
+        self.scope = profile.usb_serial if profile else "simulator"
+        if profile is None:
+            self.controller.attach(Simulator(), "六轴仿真", SIM_LIMITS)
+        self.routes = {
+            "/api/key": self.set_key, "/api/connect": self.connect, "/api/disconnect": self.disconnect,
+            "/api/plan": self.plan, "/api/manual": self.manual, "/api/teach": self.teach,
+            "/api/arm": self.arm, "/api/execute": self.execute, "/api/heartbeat": self.heartbeat,
+            "/api/stop": self.stop, "/api/reset": self.reset,
+        }
+        self.thread = Thread(target=self.run, name="motion-feedback", daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while not self.done.wait(UPDATE_SECONDS):
+            self.controller.tick()
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+        self.controller.disconnect()
+
+    def catalog(self):
+        original = {} if self.profile else SIM_POSES
+        return {**original, **self.poses.list(self.scope)}
+
+    def status(self):
+        return {**self.controller.status(), "hardware": bool(self.profile),
+                "key_set": bool(self.key), "poses": list(self.catalog())}
+
+    def set_key(self, operator, data):
+        value = data.get("key")
+        if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,256}", value.strip()):
+            raise MotionError("请输入有效的 DeepSeek API 密钥。")
+        self.key = value.strip()
+
+    def connect(self, operator, data):
+        if not self.profile:
+            raise MotionError("当前启动的是仿真模式。")
+        device = FeetechArm.open(self.profile)
+        try:
+            self.controller.attach(device, self.profile.port, self.profile.limits)
+        except Exception:
+            device.close()
+            raise
+
+    def disconnect(self, operator, data):
+        if not self.profile:
+            raise MotionError("仿真设备随控制台一起运行。")
+        self.controller.disconnect()
+
+    def plan(self, operator, data):
+        text = data.get("text")
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TEXT:
+            raise MotionError("请输入一条 1–240 字的动作指令。")
+        if not self.planning.acquire(blocking=False):
+            raise MotionError("正在生成另一条动作，请稍后再试。")
+        try:
+            basis = self.controller.basis(operator)
+            poses = self.catalog()
+            key = self.key
+            if key:
+                command = cloud_intent(key, text.strip(), basis, poses)
+            else:
+                command = local_intent(text, poses)
+            target, label, automatic = resolve(command, basis, poses)
+            result = self.controller.preview(operator, basis, target, label, automatic)
+            return {**result, "source": "DeepSeek" if key else "本地规则"}
+        finally:
+            self.planning.release()
+
+    def manual(self, operator, data):
+        basis = self.controller.basis(operator)
+        intent = {"moves": [{"axis": data.get("axis"), "op": "step", "value": data.get("degrees")}]}
+        target, label, _ = resolve(intent, basis, {})
+        return {**self.controller.preview(operator, basis, target, label), "source": "手动"}
+
+    def teach(self, operator, data):
+        basis = self.controller.basis(operator)
+        return self.poses.save(self.scope, data.get("name"), basis.position)
+
+    def arm(self, operator, data):
+        if data.get("confirmed") is not True:
+            raise MotionError("请先确认工作区和机械臂支撑。")
+        self.controller.arm(operator)
+
+    def execute(self, operator, data):
+        self.controller.execute(operator, data.get("plan_id"))
+
+    def heartbeat(self, operator, data):
+        self.controller.heartbeat(operator)
+
+    def stop(self, operator, data):
+        self.controller.stop()
+
+    def reset(self, operator, data):
+        self.controller.reset()
 
 
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/health":
-            content_type = "application/json"
-            body = b'{"ok":true}'
-        elif self.path == "/":
-            content_type = "text/html; charset=utf-8"
-            body = (STATIC / "index.html").read_bytes()
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+    def log_message(self, format, *args):
+        # API request bodies (including keys and operator instructions) are not logged.
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(8)
+
+    def _send(self, code, content_type, content):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def json_response(self, code, **data):
+        self._send(code, "application/json", json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def check_origin(self):
+        port = self.server.server_port
+        host = self.headers.get("Host", "")
+        if host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            raise PermissionError("只允许从本机地址访问。")
+        if ("Origin" in self.headers and self.headers["Origin"] != f"http://{host}") or self.headers.get(
+            "Sec-Fetch-Site"
+        ) == "cross-site":
+            raise PermissionError("已拒绝跨站操作。")
+
+    def do_GET(self):
+        try:
+            self.check_origin()
+            path = urlsplit(self.path).path
+            console = self.server.console
+            if path == "/health":
+                self.json_response(200, ok=True)
+            elif path == "/api/status":
+                self.json_response(200, ok=True, token=console.token, state=console.status())
+            elif path in ASSETS:
+                filename, content_type = ASSETS[path]
+                self._send(200, content_type, (ROOT / "static" / filename).read_bytes())
+            else:
+                self.json_response(404, error="找不到该资源。")
+        except PermissionError as exc:
+            self.json_response(403, error=str(exc))
+
+    def do_POST(self):
+        console = self.server.console
+        try:
+            self.check_origin()
+            token = self.headers.get("X-Arm-Token", "")
+            if not token.isascii() or not compare_digest(token, console.token):
+                raise PermissionError("控制页已失效，请刷新。")
+            if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+                raise MotionError("请求需要使用 JSON。")
+            length = int(self.headers.get("Content-Length", 0))
+            if not 2 <= length <= 4096:
+                raise MotionError("请求长度无效。")
+            data = json.loads(self.rfile.read(length))
+            operator = data.get("operator") if isinstance(data, dict) else None
+            if not isinstance(operator, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", operator):
+                raise MotionError("缺少有效的本地控制页标识。")
+            action = console.routes.get(urlsplit(self.path).path)
+            if action is None:
+                self.json_response(404, error="找不到该动作。")
+                return
+            result = action(operator, data)
+            self.json_response(200, ok=True, state=console.status(), result=result)
+        except PermissionError as exc:
+            self.json_response(403, error=str(exc))
+        except (MotionError, ValueError, OSError) as exc:
+            self.json_response(409, error=str(exc))
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, console, port):
+        self.console = console
+        super().__init__(("127.0.0.1", port), Handler)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--hardware", type=Path, help="显式加载已确认的实机配置")
+    parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"http://127.0.0.1:{server.server_port}", flush=True)
+    try:
+        profile = HardwareProfile.read(args.hardware) if args.hardware else None
+        console = Console(profile)
         try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+            with Server(console, args.port) as server:
+                url = f"http://127.0.0.1:{server.server_port}"
+                print(url, flush=True)
+                if args.open_browser:
+                    webbrowser.open(url)
+                server.serve_forever()
+        finally:
+            console.close()
+    except KeyboardInterrupt:
+        pass
+    except (MotionError, OSError) as exc:
+        parser.exit(2, str(exc) + "\n")
 
 
 if __name__ == "__main__":
