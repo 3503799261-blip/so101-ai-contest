@@ -38,6 +38,10 @@ py -3.11 -m venv .venv
 
 在「设备控制 → DeepSeek 设置」填写自己的 API 密钥。也可在启动控制台的同一个 PowerShell 会话里设置环境变量，变量见 [.env.example](.env.example)。网页输入的密钥只在进程中保存。解析时发送指令、关节角度、限位和预设名称。仿真设备同样支持使用真实接口。 [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
 
+## 服务器仿真演示
+
+[1Panel 部署配置](deploy/README.md)提供 Docker Compose 和 OpenResty 反向代理流程。
+
 ## 实机复现
 
 实机模式使用开过限位校准的 12V SO-101 从臂。依照所用套件的串口驱动指引安装驱动，核对从臂 COM 和 USB 序列号，确认设备处于位置模式。项目依次检查舵机身份、硬件限位、位置和力矩读回。 [SO-101 硬件与校准文档](https://huggingface.co/docs/lerobot/en/so101)

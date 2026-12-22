@@ -14,7 +14,8 @@ let version = 0;
 let stopVersion = 0;
 let poseNames = "";
 let trackNames = "";
-const operator = crypto.randomUUID();
+const operator = crypto.randomUUID?.() ??
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (item) => item.toString(16).padStart(2, "0")).join("");
 const axisNodes = joints.map(([id, label]) => {
   $("joint").add(new Option(label, id));
   const section = document.createElement("section");
@@ -75,12 +76,13 @@ function render() {
   const idle = online && state.connected && !state.moving && !state.stopped && !state.message && !state.recording;
   const ready = idle && !busy;
   $("connection").textContent = online ? "本机服务在线" : "本机服务离线";
-  $("device").textContent = state.device || (state.hardware ? "实机待连接" : "设备待连接");
+  $("device").textContent = state.hosted ? "云端仿真" : (state.device || (state.hardware ? "实机待连接" : "设备待连接"));
   $("motion").textContent = state.stopped ? "急停锁存" : state.moving ? "执行中" :
     state.recording ? "录制中" : state.armed ? "已使能" : "只读";
   $("control-state").textContent = state.stopped ? "急停锁存" : state.armed ? (owns ? "已使能" : "另一标签页已使能") : "未使能";
   $("source").textContent = state.key_set ? "DeepSeek" : "本地规则";
   $("hardware-controls").hidden = !state.hardware;
+  $("provider-settings").hidden = $("pose-form").hidden = $("record-form").hidden = Boolean(state.hosted);
   $("demo-pose").hidden = Boolean(state.hardware);
   $("connect").disabled = !online || state.connected || busy;
   $("disconnect").disabled = !online || !state.connected || busy;

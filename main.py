@@ -28,12 +28,15 @@ CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; "
 
 
 class Console:
-    def __init__(self, profile=None, storage=None):
+    def __init__(self, profile=None, storage=None, hosted=False):
+        if profile and hosted:
+            raise MotionError("服务器演示只能使用仿真设备。")
         self.controller = Controller()
         self.profile = profile
+        self.hosted = hosted
         self.poses = Poses(storage or ROOT / "data" / "poses.json")
         self.recordings = Recordings(self.poses.path.with_name("recordings.json"))
-        self.key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        self.key = "" if hosted else os.environ.get("DEEPSEEK_API_KEY", "").strip()
         self.token = secrets.token_urlsafe(32)
         self.planning = Lock()
         self.done = Event()
@@ -73,7 +76,8 @@ class Console:
             if not self.profile:
                 tracks = ["仿真往返", *tracks]
             return {**self.controller.status(), "hardware": bool(self.profile), "recording": self.controller.recording,
-                    "key_set": bool(self.key), "poses": list(self.catalog()), "recordings": tracks}
+                    "key_set": bool(self.key), "poses": list(self.catalog()), "recordings": tracks,
+                    "hosted": self.hosted}
 
     def set_key(self, operator, data):
         value = data.get("key")
@@ -207,10 +211,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def check_origin(self):
         port = self.server.server_port
-        host = self.headers.get("Host", "")
-        if host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+        host = self.headers.get("Host", "").lower()
+        allowed = self.server.hosted_origin
+        if allowed:
+            if host != urlsplit(allowed).netloc:
+                raise PermissionError("请使用部署配置中的演示地址。")
+        elif host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
             raise PermissionError("只允许从本机地址访问。")
-        if ("Origin" in self.headers and self.headers["Origin"] != f"http://{host}") or self.headers.get(
+        if ("Origin" in self.headers and self.headers["Origin"] != (allowed or f"http://{host}")) or self.headers.get(
             "Sec-Fetch-Site"
         ) == "cross-site":
             raise PermissionError("已拒绝跨站操作。")
@@ -248,7 +256,10 @@ class Handler(BaseHTTPRequestHandler):
             operator = data.get("operator") if isinstance(data, dict) else None
             if not isinstance(operator, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", operator):
                 raise MotionError("缺少有效的本地控制页标识。")
-            action = console.routes.get(urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            if console.hosted and path in {"/api/key", "/api/connect", "/api/teach", "/api/record/start", "/api/record/save"}:
+                raise PermissionError("此功能在本机控制台使用。")
+            action = console.routes.get(path)
             if action is None:
                 self.json_response(404, error="找不到该动作。")
                 return
@@ -263,9 +274,29 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, console, port):
+    def __init__(self, console, port, hosted_origin=None, bind="127.0.0.1"):
+        if bind != "127.0.0.1" and not console.hosted:
+            raise MotionError("实机控制台只能监听本机。")
+        if hosted_origin is not None and not console.hosted:
+            raise MotionError("外部演示地址只能用于仿真。")
         self.console = console
-        super().__init__(("127.0.0.1", port), Handler)
+        self.hosted_origin = hosted_origin
+        super().__init__((bind, port), Handler)
+
+
+def parse_origin(value):
+    try:
+        if re.fullmatch(r"https?://[A-Za-z0-9.\-\[\]:]+/?", value):
+            origin = urlsplit(value)
+            port = origin.port
+            if origin.hostname and port != 0:
+                authority = origin.netloc.lower()
+                if (origin.scheme, port) in (("https", 443), ("http", 80)):
+                    authority = authority.rsplit(":", 1)[0]
+                return f"{origin.scheme}://{authority}"
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("需要完整的 http:// 或 https:// 演示地址，可带端口。")
 
 
 def main():
@@ -273,13 +304,20 @@ def main():
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--hardware", type=Path, help="显式加载已确认的实机配置")
     parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--hosted-origin", type=parse_origin, help="部署仿真演示时浏览器使用的地址")
+    parser.add_argument("--container", action="store_true", help="从容器网络提供部署仿真演示")
     args = parser.parse_args()
+    if args.container and not args.hosted_origin:
+        parser.error("容器模式需要提供演示地址。")
+    if args.hosted_origin and args.hardware:
+        parser.error("服务器演示只能使用仿真设备。")
     try:
         profile = HardwareProfile.read(args.hardware) if args.hardware else None
-        console = Console(profile)
+        console = Console(profile, hosted=bool(args.hosted_origin))
         try:
-            with Server(console, args.port) as server:
-                url = f"http://127.0.0.1:{server.server_port}"
+            bind = "0.0.0.0" if args.container else "127.0.0.1"
+            with Server(console, args.port, hosted_origin=args.hosted_origin, bind=bind) as server:
+                url = args.hosted_origin or f"http://127.0.0.1:{server.server_port}"
                 print(url, flush=True)
                 if args.open_browser:
                     webbrowser.open(url)

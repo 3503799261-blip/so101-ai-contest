@@ -1,0 +1,12 @@
+**
+!main.py
+!motion.py
+!intent.py
+!feetech.py
+!poses.py
+!recordings.py
+!simulator.py
+!static/
+!static/**
+!deploy/
+!deploy/Dockerfile
