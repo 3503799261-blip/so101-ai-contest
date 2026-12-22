@@ -42,7 +42,7 @@ py -3.11 -m venv .venv
 
 实机模式使用开过限位校准的 12V SO-101 从臂。依照所用套件的串口驱动指引安装驱动，核对从臂 COM 和 USB 序列号，确认设备处于位置模式。项目依次检查舵机身份、硬件限位、位置和力矩读回。 [SO-101 硬件与校准文档](https://huggingface.co/docs/lerobot/en/so101)
 
-1. 从 [hardware.example.json](hardware.example.json) 复制出本机的 `hardware.local.json`。填写从臂的 `port`、`usb_serial`、六个舵机 `ids` 和六组已验证的 `limits` 原始编码器上下限。六轴顺序为底座、肩部、肘部、腕俯仰、腕旋转、夹爪。本机配置由 Git 忽略。
+1. 从 [hardware.example.json](hardware.example.json) 复制出本机的 `hardware.local.json`。填写从臂的 `usb_serial`、六个舵机 `ids` 和六组已验证的 `limits` 原始编码器上下限。`port` 留为 `auto` 会按 USB 序列号唯一匹配，也可以填写具体 COM。六轴顺序为底座、肩部、肘部、腕俯仰、腕旋转、夹爪。本机配置由 Git 忽略。
 2. 释放旧控制台占用的从臂串口。在参赛版目录运行下方命令。若仿真仍在默认端口运行，先关闭对应的 PowerShell 服务窗。
 3. 点击「只读连接」。六轴读数和力矩状态确认后，优先试一条小幅度命令，先生成并查看变化量，再按页面上的流程使能和执行。
 4. 对于「伸直」等与实机零位相关的目标，可先在现场确认姿态并保存「伸直」预设，再输入「把机械臂伸直」。

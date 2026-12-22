@@ -1,5 +1,5 @@
 {
-  "port": null,
+  "port": "auto",
   "usb_serial": null,
   "ids": [1, 2, 3, 4, 5, 6],
   "limits": [null, null, null, null, null, null]

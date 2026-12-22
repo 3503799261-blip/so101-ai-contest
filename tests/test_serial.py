@@ -1,7 +1,8 @@
 from io import BytesIO
+from types import SimpleNamespace
 import unittest
 
-from feetech import FeetechArm, packet
+from feetech import FeetechArm, HardwareProfile, packet
 from motion import MotionError
 
 
@@ -32,6 +33,16 @@ class SerialFixture:
 
 
 class SerialTests(unittest.TestCase):
+    def test_automatic_com_selection_checks_serial(self):
+        profile = HardwareProfile("auto", "follower-fixture", tuple(range(1, 7)), ((900, 3100),) * 6)
+        arm = SimpleNamespace(device="COM4", serial_number="follower-fixture")
+        leader = SimpleNamespace(device="COM3", serial_number="leader-fixture")
+        self.assertEqual(profile.resolve_port([arm, leader]), "COM4")
+        with self.assertRaises(MotionError):
+            profile.resolve_port([leader])
+        with self.assertRaises(MotionError):
+            profile.resolve_port([arm, arm])
+
     def test_reads_then_restricts_writes(self):
         transport = SerialFixture()
         arm = FeetechArm(transport, tuple(range(1, 7)))

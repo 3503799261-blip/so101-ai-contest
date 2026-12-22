@@ -35,15 +35,22 @@ class HardwareProfile:
             limits = bounds(data["limits"])
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise MotionError("硬件配置缺失或不完整。请核对 COM、USB 序列号和六轴限位。") from exc
-        if not isinstance(port, str) or not re.fullmatch(r"COM[1-9]\d*", port, re.I):
-            raise MotionError("请指定从臂的 Windows COM 口。")
+        if not isinstance(port, str) or not re.fullmatch(r"auto|COM[1-9]\d*", port, re.I):
+            raise MotionError("请填写从臂 COM 口，或用 auto 按序列号匹配。")
         if not isinstance(serial, str) or not serial.strip():
             raise MotionError("请填写已确认属于 12V 从臂的 USB 序列号。")
         if (not isinstance(ids, list) or len(ids) != len(JOINTS)
                 or any(type(motor) is not int or not 1 <= motor <= 253 for motor in ids)
                 or len(set(ids)) != len(ids)):
             raise MotionError("请按六轴顺序提供互不相同的从臂电机 ID。")
-        return cls(port.upper(), serial.strip(), tuple(ids), limits)
+        return cls("auto" if port.lower() == "auto" else port.upper(), serial.strip(), tuple(ids), limits)
+
+    def resolve_port(self, candidates):
+        ports = [port.device for port in candidates if port.serial_number == self.usb_serial
+                 and (self.port == "auto" or port.device.upper() == self.port)]
+        if len(ports) != 1:
+            raise MotionError("无法唯一匹配从臂 COM 和 USB 序列号。")
+        return ports[0]
 
 
 def packet(motor, operation, data):
@@ -63,14 +70,16 @@ class FeetechArm:
             from serial.tools.list_ports import comports
         except ImportError as exc:
             raise MotionError("实机模式需要安装 requirements.txt 中的 pyserial。") from exc
-        if not any(port.device.upper() == profile.port and port.serial_number == profile.usb_serial
-                   for port in comports()):
-            raise MotionError("指定 COM 与从臂 USB 序列号不匹配。")
+        connected_port = profile.resolve_port(comports())
         transport = serial.Serial(port=None, baudrate=1_000_000, timeout=0.06, write_timeout=0.06)
         transport.dtr = transport.rts = False
-        transport.port = profile.port
+        transport.port = connected_port
         transport.open()
         return cls(transport, profile.ids)
+
+    @property
+    def port(self):
+        return self.serial.port
 
     def _send(self, command):
         if self.serial.write(command) != len(command):

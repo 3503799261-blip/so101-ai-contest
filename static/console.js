@@ -125,6 +125,8 @@ function render() {
   $("control-state").title = state.message || "";
   $("motion").title = state.message || "";
   $("control-state").classList.toggle("alarm", Boolean(state.message));
+  $("device-error").textContent = state.message || "";
+  $("device-error").hidden = !state.message;
   draw();
 }
 

@@ -86,7 +86,7 @@ class Console:
             raise MotionError("当前启动的是仿真模式。")
         device = FeetechArm.open(self.profile)
         try:
-            self.controller.attach(device, self.profile.port, self.profile.limits)
+            self.controller.attach(device, device.port, self.profile.limits)
         except Exception:
             device.close()
             raise
