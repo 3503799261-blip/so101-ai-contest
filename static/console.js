@@ -202,7 +202,10 @@ async function heartbeat() {
 
 document.addEventListener("click", (event) => {
   const example = event.target.closest("[data-text]");
-  if (example) $("instruction").value = example.dataset.text;
+  if (example) {
+    $("instruction").value = example.dataset.text;
+    $("instruction").dispatchEvent(new Event("input"));
+  }
 });
 $("instruction").addEventListener("input", () => { showPlan(null); render(); });
 $("command-form").addEventListener("submit", (event) => {
@@ -210,7 +213,15 @@ $("command-form").addEventListener("submit", (event) => {
   if ($("generate").disabled) return;
   showPlan(null);
   notice("正在生成动作…");
-  operation("/api/plan", {text: $("instruction").value}, "请检查预计关节变化，再启用并执行。", showPlan, 20_000);
+  const text = $("instruction").value;
+  operation("/api/plan", {text}, "", (result) => {
+    if ($("instruction").value !== text) {
+      notice("目标文字已更改，请重新生成。");
+      return;
+    }
+    showPlan(result);
+    notice("请检查预计关节变化，再启用并执行。");
+  }, 20_000);
 });
 $("manual-form").addEventListener("submit", (event) => {
   event.preventDefault();
