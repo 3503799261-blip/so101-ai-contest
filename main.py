@@ -16,7 +16,8 @@ from feetech import FeetechArm, HardwareProfile
 from intent import MAX_TEXT, cloud_intent, local_intent, resolve
 from motion import Controller, MotionError, UPDATE_SECONDS, checked_position
 from poses import Poses
-from simulator import SIM_LIMITS, SIM_POSES, Simulator
+from recordings import Recordings
+from simulator import SIM_LIMITS, SIM_POSES, SIM_REST, Simulator
 
 
 ROOT = Path(__file__).resolve().parent
@@ -31,6 +32,7 @@ class Console:
         self.controller = Controller()
         self.profile = profile
         self.poses = Poses(storage or ROOT / "data" / "poses.json")
+        self.recordings = Recordings(self.poses.path.with_name("recordings.json"))
         self.key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         self.token = secrets.token_urlsafe(32)
         self.planning = Lock()
@@ -43,6 +45,8 @@ class Console:
             "/api/plan": self.plan, "/api/manual": self.manual, "/api/teach": self.teach,
             "/api/arm": self.arm, "/api/execute": self.execute, "/api/heartbeat": self.heartbeat,
             "/api/stop": self.stop, "/api/reset": self.reset,
+            "/api/record/start": self.start_recording, "/api/record/save": self.save_recording,
+            "/api/record/preview": self.preview_recording,
         }
         self.thread = Thread(target=self.run, name="motion-feedback", daemon=True)
         self.thread.start()
@@ -50,6 +54,9 @@ class Console:
     def run(self):
         while not self.done.wait(UPDATE_SECONDS):
             self.controller.tick()
+            with self.controller.lock:
+                if self.controller.recording and not self.controller.feedback_error and self.controller.reading:
+                    self.recordings.sample(self.controller.reading.position)
 
     def close(self):
         self.done.set()
@@ -61,8 +68,12 @@ class Console:
         return {**original, **self.poses.list(self.scope)}
 
     def status(self):
-        return {**self.controller.status(), "hardware": bool(self.profile),
-                "key_set": bool(self.key), "poses": list(self.catalog())}
+        with self.controller.lock:
+            tracks = self.recordings.names(self.scope)
+            if not self.profile:
+                tracks = ["仿真往返", *tracks]
+            return {**self.controller.status(), "hardware": bool(self.profile), "recording": self.controller.recording,
+                    "key_set": bool(self.key), "poses": list(self.catalog()), "recordings": tracks}
 
     def set_key(self, operator, data):
         value = data.get("key")
@@ -83,7 +94,10 @@ class Console:
     def disconnect(self, operator, data):
         if not self.profile:
             raise MotionError("仿真设备随控制台一起运行。")
-        self.controller.disconnect()
+        with self.controller.lock:
+            self.recordings.pending = None
+            self.controller.recording = False
+            self.controller.disconnect()
 
     def plan(self, operator, data):
         text = data.get("text")
@@ -115,6 +129,36 @@ class Console:
         basis = self.controller.basis(operator)
         return self.poses.save(self.scope, data.get("name"), basis.position)
 
+    def start_recording(self, operator, data):
+        with self.controller.lock:
+            basis = self.controller.basis(operator)
+            if any(self.controller.reading.torque):
+                raise MotionError("手动录制前需要确认六轴已卸力。")
+            self.recordings.begin(data.get("name"), basis.position)
+            self.controller.recording = True
+
+    def save_recording(self, operator, data):
+        with self.controller.lock:
+            try:
+                reading = self.controller._read()
+                if any(reading.torque):
+                    raise MotionError("录制结束时检测到力矩已开启。")
+                position = checked_position(reading.position, self.controller.limits, "记录位置")
+                self.recordings.finish(self.scope, position)
+            finally:
+                self.controller.recording = self.recordings.pending is not None
+
+    def preview_recording(self, operator, data):
+        with self.controller.lock:
+            basis = self.controller.basis(operator)
+            name = data.get("name")
+            if not self.profile and name == "仿真往返":
+                waypoints = (SIM_REST, SIM_POSES["前探"], SIM_REST)
+            else:
+                waypoints = self.recordings.waypoints(self.scope, name)
+            result = self.controller.preview(operator, basis, waypoints[-1], f"回放「{name}」", waypoints=waypoints)
+            return {**result, "source": "动作录放"}
+
     def arm(self, operator, data):
         if data.get("confirmed") is not True:
             raise MotionError("请先确认工作区和机械臂支撑。")
@@ -128,6 +172,9 @@ class Console:
 
     def stop(self, operator, data):
         self.controller.stop()
+        with self.controller.lock:
+            self.controller.recording = False
+            self.recordings.pending = None
 
     def reset(self, operator, data):
         self.controller.reset()

@@ -1,5 +1,6 @@
 """Joint-space planning and the operator-controlled motion state machine."""
 
+from collections import deque
 from dataclasses import dataclass
 import math
 import secrets
@@ -72,10 +73,11 @@ class Plan:
     target: tuple[int, ...]
     label: str
     automatic: tuple[int, ...]
+    waypoints: tuple[tuple[int, ...], ...]
 
     def public(self):
         return {"id": self.id, "label": self.label, "start": self.basis.position,
-                "target": self.target, "automatic": self.automatic}
+                "target": self.target, "automatic": self.automatic, "segments": len(self.waypoints)}
 
 
 @dataclass
@@ -86,10 +88,10 @@ class Segment:
     duration: float
 
     @classmethod
-    def build(cls, start, target, now):
+    def build(cls, start, target, now, minimum=3.0):
         distance = max(abs(a - b) for a, b in zip(start, target, strict=True)) / TICKS_PER_DEGREE
         # Peak speed and acceleration of the fifth-degree blend are bounded.
-        duration = max(3.0, 1.875 * distance / 12, math.sqrt(5.774 * distance / 24))
+        duration = max(minimum, 1.875 * distance / 12, math.sqrt(5.774 * distance / 24))
         return cls(start, target, now, duration)
 
     def at(self, now):
@@ -113,7 +115,9 @@ class Controller:
         self.read_at = 0.0
         self.tracked = None
         self.segment = None
+        self.remaining = deque()
         self.plan = None
+        self.recording = False
         self.stop_reason = ""
         self.feedback_error = ""
 
@@ -162,6 +166,8 @@ class Controller:
             raise MotionError("另一控制页已持有动作使能。")
         if self.segment:
             raise MotionError("请等待本次动作完成。")
+        if self.recording:
+            raise MotionError("请先完成手动录制。")
 
     def basis(self, operator):
         with self.lock:
@@ -170,15 +176,18 @@ class Controller:
             current = checked_position(reading.position, self.limits, "当前读数")
             return Basis(self.epoch, current, self.limits)
 
-    def preview(self, operator, basis, target, label, automatic=()):
+    def preview(self, operator, basis, target, label, automatic=(), waypoints=()):
         with self.lock:
             current = self.basis(operator)
             if current.epoch != basis.epoch or changed(current.position, basis.position):
                 raise MotionError("从臂状态已变化，请重新生成动作。")
             target = checked_position(target, current.limits, "目标")
-            if target == current.position:
+            path = tuple(checked_position(point, current.limits, "轨迹点") for point in waypoints)
+            if path and (len(path) > 60 or path[-1] != target):
+                raise MotionError("轨迹与目标不一致。")
+            if target == current.position and all(point == current.position for point in path):
                 raise MotionError("当前已到达目标，或该方向没有剩余行程。")
-            self.plan = Plan(secrets.token_urlsafe(18), operator, current, target, label, tuple(automatic))
+            self.plan = Plan(secrets.token_urlsafe(18), operator, current, target, label, tuple(automatic), path)
             return self.plan.public()
 
     def arm(self, operator):
@@ -230,14 +239,19 @@ class Controller:
             self.plan = None
             if changed(current, plan.basis.position):
                 raise MotionError("起始姿态已改变，请重新生成。")
-            target = tuple(after if before != after else live
-                           for before, after, live in zip(plan.basis.position, plan.target, current, strict=True))
+            if plan.waypoints:
+                target, *future = plan.waypoints
+                self.remaining.extend(future)
+            else:
+                target = tuple(after if before != after else live
+                               for before, after, live in zip(plan.basis.position, plan.target, current, strict=True))
             self.segment = Segment.build(current, target, self.clock())
 
     def _release(self, reason):
         self.stop_requested.set()
         self.owner = ""
         self.segment = self.plan = self.tracked = None
+        self.remaining.clear()
         self.epoch += 1
         self.stop_reason = reason
         if self.device is not None:
@@ -302,7 +316,10 @@ class Controller:
                     self.device.goal(self.tracked)
                     if now >= self.segment.time + self.segment.duration:
                         if not changed(self.segment.target, reading.position):
-                            self.segment = None
+                            self.segment = (
+                                Segment.build(reading.position, self.remaining.popleft(), now, minimum=.4)
+                                if self.remaining else None
+                            )
                         elif now >= self.segment.time + self.segment.duration + 1.0:
                             raise MotionError("动作到时后仍未到达目标。")
             except (OSError, MotionError) as exc:

@@ -90,6 +90,25 @@
     </section>
 
     <details class="card cameras">
+      <summary>动作录制与回放</summary>
+      <p>实机手动示教时，先确认六轴卸力并支撑机械臂。回放按限速重新规划，预览后执行。</p>
+      <div class="tools">
+        <form id="record-form">
+          <label for="record-name">录制名称</label>
+          <div class="field-row">
+            <input id="record-name" maxlength="32" placeholder="例如：移到托盘边" required>
+            <button id="record-start" type="submit">开始录制</button>
+            <button id="record-save" type="button">保存</button>
+          </div>
+        </form>
+        <form id="play-form">
+          <label for="tracks">选择录制</label>
+          <div class="field-row"><select id="tracks"></select><button id="play-preview" type="submit">生成回放按钮</button></div>
+        </form>
+      </div>
+    </details>
+
+    <details class="card cameras">
       <summary>工作区摄像头</summary>
       <div class="camera-grid">
         <section aria-label="顶视画面">

@@ -15,6 +15,7 @@ class HttpTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         console = Console(storage=Path(directory.name) / "poses.json")
+        self.console = console
         console.key = ""
         self.addCleanup(console.close)
         server = Server(console, 0)
@@ -59,3 +60,18 @@ class HttpTests(unittest.TestCase):
         with patch("main.cloud_intent", return_value={"moves": [{"axis": "gripper", "op": "open"}]}) as model:
             self.assertEqual(self.call("/api/plan", {"text": "夹爪张开"})["result"]["source"], "DeepSeek")
             self.assertEqual(model.call_args.args[1], "夹爪张开")
+
+    def test_recording_and_retimed_replay_preview(self):
+        self.call("/api/record/start", {"name": "两点轨迹"})
+        self.assertTrue(self.call("/api/status")["state"]["recording"])
+        with self.assertRaises(HTTPError):
+            self.call("/api/arm", {"confirmed": True})
+        device = self.console.controller.device
+        device.position = (*device.position[:-1], device.position[-1] + 50)
+        final = self.call("/api/record/save", {})["state"]
+        self.assertFalse(final["recording"])
+        preview = self.call("/api/record/preview", {"name": "两点轨迹"})["result"]
+        self.assertEqual(preview["segments"], 2)
+        self.assertEqual(tuple(preview["target"]), device.position)
+        returning = self.call("/api/record/preview", {"name": "仿真往返"})["result"]
+        self.assertEqual(returning["segments"], 3)

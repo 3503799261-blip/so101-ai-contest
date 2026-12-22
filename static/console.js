@@ -13,6 +13,7 @@ let beating = false;
 let version = 0;
 let stopVersion = 0;
 let poseNames = "";
+let trackNames = "";
 const operator = crypto.randomUUID();
 const axisNodes = joints.map(([id, label]) => {
   $("joint").add(new Option(label, id));
@@ -71,11 +72,12 @@ async function refresh() {
 }
 
 function render() {
-  const idle = online && state.connected && !state.moving && !state.stopped && !state.message;
+  const idle = online && state.connected && !state.moving && !state.stopped && !state.message && !state.recording;
   const ready = idle && !busy;
   $("connection").textContent = online ? "本机服务在线" : "本机服务离线";
   $("device").textContent = state.device || (state.hardware ? "实机待连接" : "设备待连接");
-  $("motion").textContent = state.stopped ? "急停锁存" : state.moving ? "执行中" : state.armed ? "已使能" : "只读";
+  $("motion").textContent = state.stopped ? "急停锁存" : state.moving ? "执行中" :
+    state.recording ? "录制中" : state.armed ? "已使能" : "只读";
   $("control-state").textContent = state.stopped ? "急停锁存" : state.armed ? (owns ? "已使能" : "另一标签页已使能") : "未使能";
   $("source").textContent = state.key_set ? "DeepSeek" : "本地规则";
   $("hardware-controls").hidden = !state.hardware;
@@ -86,6 +88,9 @@ function render() {
   $("reset").disabled = !online || !state.connected || !state.stopped || busy;
   $("generate").disabled = $("manual").disabled = $("teach").disabled = !ready || (state.armed && !owns);
   $("execute").disabled = !ready || !owns || !plan;
+  $("record-start").disabled = !ready || !state.hardware || state.armed;
+  $("record-save").disabled = !online || busy || !state.recording;
+  $("play-preview").disabled = !ready || !state.recordings?.length || (state.armed && !owns);
   axisNodes.forEach(([reading, gauge], index) => {
     const value = state.position?.[index];
     const range = state.limits?.[index];
@@ -109,6 +114,14 @@ function render() {
       return button;
     }));
   }
+  const tracks = JSON.stringify(state.recordings || []);
+  if (tracks !== trackNames) {
+    trackNames = tracks;
+    const previous = $("tracks").value;
+    const listed = state.recordings || [];
+    $("tracks").replaceChildren(...(listed.length ? listed.map((name) => new Option(name, name)) : [new Option("暂无录制", "")]));
+    if (listed.includes(previous)) $("tracks").value = previous;
+  }
   $("control-state").title = state.message || "";
   $("motion").title = state.message || "";
   $("control-state").classList.toggle("alarm", Boolean(state.message));
@@ -129,6 +142,11 @@ function showPlan(value) {
       (plan.automatic.includes(index) ? "（自动估算）" : "");
     return [item];
   });
+  if (plan.segments) {
+    const item = document.createElement("li");
+    item.textContent = "共 " + plan.segments + " 个轨迹点";
+    changes.unshift(item);
+  }
   $("changes").replaceChildren(...changes);
 }
 
@@ -207,6 +225,19 @@ $("key-form").addEventListener("submit", (event) => {
 $("pose-form").addEventListener("submit", (event) => {
   event.preventDefault();
   operation("/api/teach", {name: $("pose").value}, "已保存当前姿态。", () => { $("pose").value = ""; });
+});
+$("record-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("record-start").disabled) return;
+  showPlan(null);
+  operation("/api/record/start", {name: $("record-name").value}, "正在录制当前位置。");
+});
+$("record-save").addEventListener("click", () => operation("/api/record/save", {}, "录制已保存。"));
+$("play-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if ($("play-preview").disabled) return;
+  showPlan(null);
+  operation("/api/record/preview", {name: $("tracks").value}, "请确认回放轨迹的活动空间。", showPlan);
 });
 $("confirm").addEventListener("change", render);
 $("arm").addEventListener("click", async () => {
