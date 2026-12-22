@@ -42,7 +42,7 @@ async function request(path, values, timeout = 5000) {
     options.headers = {"Content-Type": "application/json", "X-Arm-Token": token};
     options.body = JSON.stringify({operator, ...values});
   }
-  const response = await fetch(path, options);
+  const response = await fetch(new URL(`.${path}`, import.meta.url), options);
   const result = await response.json();
   if (!response.ok || !result.ok) throw new Error(result.error || "请求未完成。");
   return result;
