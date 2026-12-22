@@ -28,6 +28,10 @@ class Simulator:
         if self.powered:
             self.position = self.target
 
+    def verify_goal(self, position):
+        if self.target != position:
+            raise MotionError("模拟设备保持位置读回不符。")
+
     def torque(self, enabled):
         self.powered = enabled
         if self.powered:
